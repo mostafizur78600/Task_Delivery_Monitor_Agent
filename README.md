@@ -43,3 +43,7 @@ The management dashboard calculates delivered and not-found percentages against 
 - From 20 seconds through exactly 7 minutes: normal.
 - Missing or invalid duration: N/A.
 The duration flag is shown in the employee-wise delivery history, duplicate-punch review and employee PDF. Dashboard counters summarize short and long durations. The original duration value is not changed.
+
+
+## Employee-wise management summary table
+The main dashboard includes a consolidated employee table with master assignments, delivered tasks, tasks not found in the daily report, daily delivery records, completed punches, possible double punches, under-20-second and over-7-minute duration flags, and average delivery duration. The table includes employees found in either the master list or the daily task file and can be downloaded as CSV.

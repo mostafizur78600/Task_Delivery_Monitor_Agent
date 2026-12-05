@@ -265,6 +265,70 @@ with t1:
     ).fillna(2)
     master_display = master_display.sort_values(["_sort","Employee","Title"]).drop(columns="_sort")
     st.dataframe(master_display,use_container_width=True,hide_index=True)
+
+    st.subheader("Employee-wise delivery performance summary")
+    st.caption("One row per employee, combining assigned master-list tasks with daily delivery activity.")
+    # Build employee-level reconciliation from the master list, while delivery
+    # activity metrics come from the currently selected daily/monthly view.
+    employee_names = sorted(
+        set(m["Employee"].dropna().astype(str).str.strip()) |
+        set(d["Employee Match"].dropna().astype(str).str.strip())
+    )
+    summary_rows = []
+    for employee_name in employee_names:
+        employee_key = norm(employee_name)
+        assigned_emp = m[m["Employee"].map(norm).eq(employee_key)]
+        delivered_emp = assigned_emp[assigned_emp["Delivery Status"].eq("Delivered")]
+        missing_emp = assigned_emp[assigned_emp["Delivery Status"].ne("Delivered")]
+
+        # Match source daily names to the canonical employee name, including
+        # optional aliases supplied through the mapping CSV.
+        daily_names = {
+            name for name in d["Employee"].dropna().astype(str).str.strip().unique()
+            if norm(mapping.get(norm(name), name)) == employee_key
+        }
+        activity = view[view["Employee"].isin(daily_names)]
+        avg_seconds = activity["Duration Seconds"].mean() if not activity.empty else float("nan")
+
+        summary_rows.append({
+            "Employee": employee_name,
+            "Master Assignments": len(assigned_emp),
+            "Delivered": len(delivered_emp),
+            "Not Found in Daily Report": len(missing_emp),
+            "Daily Delivery Records": len(activity),
+            "Completed Punches": int(activity["Status"].str.lower().eq("completed").sum()) if not activity.empty else 0,
+            "Possible Double Punches": int(activity["Punch Check"].ne("Normal").sum()) if not activity.empty else 0,
+            "Under 20 sec": int(activity["Duration Flag"].eq("🟡 Short (<20 sec)").sum()) if not activity.empty else 0,
+            "Over 7 min": int(activity["Duration Flag"].eq("🔴 Long (>7 min)").sum()) if not activity.empty else 0,
+            "Average Duration": (
+                f"{int(avg_seconds // 60)}m {int(avg_seconds % 60)}s"
+                if pd.notna(avg_seconds) else "N/A"
+            ),
+            "Average Duration (seconds)": avg_seconds
+        })
+
+    employee_summary = pd.DataFrame(summary_rows)
+    if not employee_summary.empty:
+        # Put employees with outstanding master-list tasks first.
+        employee_summary = employee_summary.sort_values(
+            ["Not Found in Daily Report", "Employee"],
+            ascending=[False, True]
+        )
+        st.dataframe(
+            employee_summary.drop(columns=["Average Duration (seconds)"]),
+            use_container_width=True,
+            hide_index=True
+        )
+        summary_csv = employee_summary.drop(columns=["Average Duration (seconds)"]).to_csv(index=False).encode("utf-8-sig")
+        st.download_button(
+            "Download employee performance summary CSV",
+            summary_csv,
+            file_name="employee_delivery_performance_summary.csv",
+            mime="text/csv"
+        )
+    else:
+        st.info("No employee records are available for the summary.")
+
     st.subheader("Double punch review")
     flagged=view[view["Punch Check"].ne("Normal")]
     if flagged.empty: st.success("No possible duplicate punches detected in this period.")
