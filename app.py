@@ -290,12 +290,21 @@ with t1:
         activity = view[view["Employee"].isin(daily_names)]
         avg_seconds = activity["Duration Seconds"].mean() if not activity.empty else float("nan")
 
+        # First task start and final task end within the currently selected
+        # reporting period (all dates, selected day, or selected month).
+        first_start = activity["Started"].min() if not activity.empty else pd.NaT
+        last_end = activity["Completed"].max() if not activity.empty else pd.NaT
+        daily_start_time = first_start.strftime("%H:%M:%S") if pd.notna(first_start) else "N/A"
+        daily_end_time = last_end.strftime("%H:%M:%S") if pd.notna(last_end) else "N/A"
+
         summary_rows.append({
             "Employee": employee_name,
             "Master Assignments": len(assigned_emp),
             "Delivered": len(delivered_emp),
             "Not Found in Daily Report": len(missing_emp),
             "Daily Delivery Records": len(activity),
+            "First Task Start Time": daily_start_time,
+            "Last Task End Time": daily_end_time,
             "Completed Punches": int(activity["Status"].str.lower().eq("completed").sum()) if not activity.empty else 0,
             "Possible Double Punches": int(activity["Punch Check"].ne("Normal").sum()) if not activity.empty else 0,
             "Under 20 sec": int(activity["Duration Flag"].eq("🟡 Short (<20 sec)").sum()) if not activity.empty else 0,

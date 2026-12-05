@@ -47,3 +47,10 @@ The duration flag is shown in the employee-wise delivery history, duplicate-punc
 
 ## Employee-wise management summary table
 The main dashboard includes a consolidated employee table with master assignments, delivered tasks, tasks not found in the daily report, daily delivery records, completed punches, possible double punches, under-20-second and over-7-minute duration flags, and average delivery duration. The table includes employees found in either the master list or the daily task file and can be downloaded as CSV.
+
+
+## Employee daily start/end times in dashboard summary
+The employee-wise management summary now includes:
+- First Task Start Time: earliest `Started` timestamp for that employee in the selected reporting period.
+- Last Task End Time: latest `Completed` timestamp for that employee in the selected reporting period.
+For Daily view these are the first and last times on the selected date. For Monthly view they span the selected month. For All dates they span the entire uploaded report. Employees with no delivery records show N/A.
