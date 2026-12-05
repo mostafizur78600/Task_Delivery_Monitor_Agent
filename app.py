@@ -44,6 +44,20 @@ def analyse(d, m, mapping):
     else:
         d["Duration Seconds"] = (d["Completed"]-d["Started"]).dt.total_seconds()
         d["Duration"] = d["Duration Seconds"].apply(lambda x: "Missing" if pd.isna(x) else str(pd.to_timedelta(x, unit="s")))
+    # Keep the source Accuracy % values unchanged. Use a separate numeric helper
+    # only for averages; blank or non-numeric values are excluded.
+    if "Accuracy %" in d.columns:
+        d["Accuracy Numeric"] = pd.to_numeric(
+            d["Accuracy %"].astype(str).str.replace("%", "", regex=False).str.strip(),
+            errors="coerce"
+        )
+        d["Accuracy Display"] = d["Accuracy Numeric"].apply(
+            lambda x: "N/A" if pd.isna(x) else f"{x:g}%"
+        )
+    else:
+        d["Accuracy Numeric"] = float("nan")
+        d["Accuracy Display"] = "N/A"
+
     d["_emp"] = d["Employee Match"].map(norm)
     d["_task"] = d["Title"].map(norm)
     d["_customer"] = d["Customer"].map(norm)
@@ -94,6 +108,48 @@ def export_xlsx(d, m):
             Average_Duration_Seconds=("Duration Seconds","mean")).reset_index().to_excel(w,index=False,sheet_name="Employee Summary")
     b.seek(0); return b
 
+def employee_pdf(employee, e, assigned, missing):
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.lib.units import mm
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    b=io.BytesIO()
+    doc=SimpleDocTemplate(b,pagesize=landscape(A4),rightMargin=10*mm,leftMargin=10*mm,topMargin=10*mm,bottomMargin=10*mm)
+    styles=getSampleStyleSheet()
+    story=[Paragraph("Employee Delivery Monitoring Report",styles["Title"]),
+           Paragraph(f"Employee: {employee}",styles["Heading2"]),
+           Paragraph(f"Daily records: {len(e)} | Master assignments: {len(assigned)} | Not found in daily report: {len(missing)}",styles["Normal"]),
+           Paragraph(f"Average data accuracy: {e['Accuracy Numeric'].mean():.1f}%" if e["Accuracy Numeric"].notna().any() else "Average data accuracy: N/A",styles["Normal"]),
+           Spacer(1,5*mm)]
+    headers=["Date","Task ID","Customer","Status","Start","End","Duration","Accuracy","Punch check"]
+    rows=[headers]
+    for _,r in e.iterrows():
+        rows.append([str(r.get("Delivery Date","")),str(r.get("Title","")),str(r.get("Customer",""))[:26],
+                     str(r.get("Status","")),str(r.get("Start Time","")),str(r.get("End Time","")),
+                     str(r.get("Duration","")),str(r.get("Accuracy Display","N/A")),str(r.get("Punch Check",""))])
+    if len(rows)==1: rows.append(["No daily delivery records","","","","","","","",""])
+    t=Table(rows,repeatRows=1,colWidths=[22*mm,25*mm,43*mm,22*mm,18*mm,18*mm,22*mm,18*mm,35*mm])
+    t.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#243B53")),
+                           ("TEXTCOLOR",(0,0),(-1,0),colors.white),("FONTNAME",(0,0),(-1,0),"Helvetica-Bold"),
+                           ("FONTSIZE",(0,0),(-1,-1),7),("GRID",(0,0),(-1,-1),0.3,colors.grey),
+                           ("VALIGN",(0,0),(-1,-1),"TOP"),("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#F2F5F8")])]))
+    story += [Paragraph("Delivery / Punch History",styles["Heading2"]),t,Spacer(1,5*mm),
+              Paragraph("Master-list tasks not found in daily report",styles["Heading2"])]
+    miss_rows=[["Task ID","Customer","Task Address"]]
+    for _,r in missing.iterrows():
+        miss_rows.append([str(r.get("Title","")),str(r.get("Customer",""))[:35],str(r.get("Task Address",""))[:75]])
+    if len(miss_rows)==1: miss_rows.append(["No missing tasks","",""])
+    mt=Table(miss_rows,repeatRows=1,colWidths=[30*mm,55*mm,135*mm])
+    mt.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#243B53")),
+                            ("TEXTCOLOR",(0,0),(-1,0),colors.white),("FONTNAME",(0,0),(-1,0),"Helvetica-Bold"),
+                            ("FONTSIZE",(0,0),(-1,-1),7),("GRID",(0,0),(-1,-1),0.3,colors.grey),
+                            ("VALIGN",(0,0),(-1,-1),"TOP")]))
+    story.append(mt)
+    doc.build(story)
+    b.seek(0)
+    return b
+
 st.title("📦 Employee Delivery Monitoring Agent")
 st.caption("Daily delivery reconciliation against the master assignment list, with duplicate-punch alerts and delivery timing.")
 with st.sidebar:
@@ -132,10 +188,12 @@ t1,t2=st.tabs(["📊 Management Dashboard","👥 Employee-wise Report"])
 with t1:
     total=len(view); done=view["Status"].str.lower().eq("completed").sum()
     dup=view["Punch Check"].ne("Normal").sum(); unmatched=view["Master Match"].eq("Not in Master List").sum()
-    k=st.columns(5)
+    avg_accuracy = view["Accuracy Numeric"].mean()
+    k=st.columns(6)
     k[0].metric("Delivery records",total); k[1].metric("Completed",int(done))
     k[2].metric("Not completed",int(total-done)); k[3].metric("Possible double punches",int(dup))
     k[4].metric("Unmatched records",int(unmatched))
+    k[5].metric("Average data accuracy",f"{avg_accuracy:.1f}%" if pd.notna(avg_accuracy) else "N/A")
     c1,c2=st.columns(2)
     with c1:
         sd=view["Status"].value_counts().rename_axis("Status").reset_index(name="Records")
@@ -169,12 +227,14 @@ with t2:
         assigned = m[m["Employee"].astype(str).str.strip().map(norm).eq(who_key)].copy()
         missing = assigned[assigned["Delivery Status"].eq("Not found in daily report")]
         delivered_assignments = assigned[assigned["Delivery Status"].eq("Delivered")]
-        a=st.columns(5)
+        avg_accuracy = e["Accuracy Numeric"].mean()
+        a=st.columns(6)
         a[0].metric("Daily records",len(e))
         a[1].metric("Completed",int(e["Status"].str.lower().eq("completed").sum()))
         a[2].metric("Double punch flags",int(e["Punch Check"].ne("Normal").sum()))
         a[3].metric("Master assignments",len(assigned))
         a[4].metric("Not found in daily report",len(missing))
+        a[5].metric("Average data accuracy",f"{avg_accuracy:.1f}%" if pd.notna(avg_accuracy) else "N/A")
         avg=e["Duration Seconds"].mean()
         st.metric("Average delivery duration",f"{avg:.1f} sec" if pd.notna(avg) else "N/A")
 
@@ -182,7 +242,7 @@ with t2:
         if e.empty:
             st.info("No daily delivery records found for this employee in the selected reporting period.")
         else:
-            cols=["Delivery Date","Title","Customer","Status","Start Time","End Time","Duration","Punch Check","Master Match","Task Address"]
+            cols=["Delivery Date","Title","Customer","Status","Start Time","End Time","Duration","Accuracy Display","Punch Check","Master Match","Task Address"]
             cols=[c for c in cols if c in e.columns]
             st.dataframe(e[cols],use_container_width=True,hide_index=True)
 
@@ -206,6 +266,8 @@ with t2:
         if not assigned.empty:
             st.download_button("Download employee missing-task list CSV",missing.to_csv(index=False).encode("utf-8-sig"),
                 file_name=f"{norm(who).replace(' ','_')}_missing_tasks.csv",mime="text/csv")
+        st.download_button("Download employee report PDF",employee_pdf(who,e,assigned,missing),
+            file_name=f"{norm(who).replace(' ','_')}_delivery_report.pdf",mime="application/pdf")
 st.divider()
 st.download_button("⬇️ Download full Excel report",export_xlsx(view,m),file_name="Delivery_Monitoring_Report.xlsx",
     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
