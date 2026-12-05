@@ -5,7 +5,7 @@ This version detects the task table header below the report metadata automatical
 
 ## What it provides
 - Management dashboard: delivery counts, completed vs not completed, possible double punches, unmatched records, and master-list completion.
-- Employee-wise page: each task with start time, end time, duration, customer, status, master-match result and duplicate flag.
+- Employee-wise page: each task with start time, end time, duration, customer, status, master-match result and duplicate flag. It also lists each employee's master-list assignments not found in the daily report, including employees with no daily punches.
 - Daily, monthly and all-date views.
 - Excel report with delivery log, master reconciliation, duplicate review and employee summary.
 - CSV export for each employee.
@@ -27,3 +27,19 @@ Upload the daily report and Master List from the sidebar.
 
 ## Note
 Duplicate flags are alerts for verification, not proof of misconduct. The master list remains the source of assigned tasks; unmatched records should be checked rather than silently counted as delivered.
+
+
+## Data Accuracy
+The app reads the existing `Accuracy %` column from the daily Excel report. It preserves the original source values and does not calculate or overwrite them. It displays each delivery's recorded accuracy, the overall average on the management dashboard, and the selected employee's average on the employee-wise page. Blank or non-numeric values display as N/A and are excluded from averages. Employee-wise PDF and Excel exports include the accuracy information.
+
+
+## Master-list completion percentages
+The management dashboard calculates delivered and not-found percentages against the total number of master-list assignments (not against the number of daily punch records). It shows the overall completion percentage and a progress bar. Missing assignments are sorted to the top of the reconciliation table.
+\n\nThe Delivery Status pie chart uses master-list assignments as its denominator and displays Delivered vs Not found percentages. It does not use daily punch counts.\n
+
+## Delivery duration flags
+- Under 20 seconds: yellow warning.
+- Over 7 minutes (more than 420 seconds): red warning.
+- From 20 seconds through exactly 7 minutes: normal.
+- Missing or invalid duration: N/A.
+The duration flag is shown in the employee-wise delivery history, duplicate-punch review and employee PDF. Dashboard counters summarize short and long durations. The original duration value is not changed.

@@ -44,6 +44,19 @@ def analyse(d, m, mapping):
     else:
         d["Duration Seconds"] = (d["Completed"]-d["Started"]).dt.total_seconds()
         d["Duration"] = d["Duration Seconds"].apply(lambda x: "Missing" if pd.isna(x) else str(pd.to_timedelta(x, unit="s")))
+    # Delivery duration review thresholds:
+    # under 20 seconds = yellow warning; over 7 minutes = red warning.
+    # Exactly 20 seconds and exactly 7 minutes remain in the normal range.
+    def duration_flag(seconds):
+        if pd.isna(seconds):
+            return "N/A"
+        if seconds < 20:
+            return "🟡 Short (<20 sec)"
+        if seconds > 420:
+            return "🔴 Long (>7 min)"
+        return "🟢 Normal"
+    d["Duration Flag"] = d["Duration Seconds"].apply(duration_flag)
+
     # Keep the source Accuracy % values unchanged. Use a separate numeric helper
     # only for averages; blank or non-numeric values are excluded.
     if "Accuracy %" in d.columns:
@@ -122,14 +135,14 @@ def employee_pdf(employee, e, assigned, missing):
            Paragraph(f"Daily records: {len(e)} | Master assignments: {len(assigned)} | Not found in daily report: {len(missing)}",styles["Normal"]),
            Paragraph(f"Average data accuracy: {e['Accuracy Numeric'].mean():.1f}%" if e["Accuracy Numeric"].notna().any() else "Average data accuracy: N/A",styles["Normal"]),
            Spacer(1,5*mm)]
-    headers=["Date","Task ID","Customer","Status","Start","End","Duration","Accuracy","Punch check"]
+    headers=["Date","Task ID","Customer","Status","Start","End","Duration","Time flag","Accuracy","Punch check"]
     rows=[headers]
     for _,r in e.iterrows():
         rows.append([str(r.get("Delivery Date","")),str(r.get("Title","")),str(r.get("Customer",""))[:26],
                      str(r.get("Status","")),str(r.get("Start Time","")),str(r.get("End Time","")),
-                     str(r.get("Duration","")),str(r.get("Accuracy Display","N/A")),str(r.get("Punch Check",""))])
-    if len(rows)==1: rows.append(["No daily delivery records","","","","","","","",""])
-    t=Table(rows,repeatRows=1,colWidths=[22*mm,25*mm,43*mm,22*mm,18*mm,18*mm,22*mm,18*mm,35*mm])
+                     str(r.get("Duration","")),str(r.get("Duration Flag","N/A")),str(r.get("Accuracy Display","N/A")),str(r.get("Punch Check",""))])
+    if len(rows)==1: rows.append(["No daily delivery records","","","","","","","","",""])
+    t=Table(rows,repeatRows=1,colWidths=[18*mm,22*mm,38*mm,20*mm,16*mm,16*mm,20*mm,27*mm,16*mm,32*mm])
     t.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#243B53")),
                            ("TEXTCOLOR",(0,0),(-1,0),colors.white),("FONTNAME",(0,0),(-1,0),"Helvetica-Bold"),
                            ("FONTSIZE",(0,0),(-1,-1),7),("GRID",(0,0),(-1,-1),0.3,colors.grey),
@@ -194,23 +207,68 @@ with t1:
     k[2].metric("Not completed",int(total-done)); k[3].metric("Possible double punches",int(dup))
     k[4].metric("Unmatched records",int(unmatched))
     k[5].metric("Average data accuracy",f"{avg_accuracy:.1f}%" if pd.notna(avg_accuracy) else "N/A")
+    short_count = int(view["Duration Flag"].eq("🟡 Short (<20 sec)").sum())
+    long_count = int(view["Duration Flag"].eq("🔴 Long (>7 min)").sum())
+    duration_cols = st.columns(3)
+    duration_cols[0].metric("🟡 Under 20 seconds", short_count)
+    duration_cols[1].metric("🔴 Over 7 minutes", long_count)
+    duration_cols[2].metric("Normal duration", int(view["Duration Flag"].eq("🟢 Normal").sum()))
     c1,c2=st.columns(2)
     with c1:
-        sd=view["Status"].value_counts().rename_axis("Status").reset_index(name="Records")
-        st.plotly_chart(px.pie(sd,names="Status",values="Records",hole=.5,title="Delivery status"),use_container_width=True)
+        # Delivery status pie must use the master assignment list as its denominator,
+        # not the daily punch log. This shows the true assigned-task completion rate.
+        master_status_counts = (
+            m["Delivery Status"]
+            .map({"Delivered": "Delivered", "Not found in daily report": "Not found"})
+            .fillna("Not found")
+            .value_counts()
+            .rename_axis("Delivery Status")
+            .reset_index(name="Assignments")
+        )
+        st.plotly_chart(
+            px.pie(
+                master_status_counts,
+                names="Delivery Status",
+                values="Assignments",
+                hole=.5,
+                title="Master list delivery status",
+                category_orders={"Delivery Status": ["Delivered", "Not found"]},
+                color="Delivery Status",
+                color_discrete_map={"Delivered": "#2EAD68", "Not found": "#E05A5A"}
+            ).update_traces(
+                textinfo="percent+label",
+                hovertemplate="%{label}: %{value} assignments (%{percent})<extra></extra>"
+            ),
+            use_container_width=True
+        )
     with c2:
         ed=view.groupby("Employee").size().reset_index(name="Deliveries").sort_values("Deliveries",ascending=False)
         st.plotly_chart(px.bar(ed,x="Employee",y="Deliveries",title="Deliveries by employee"),use_container_width=True)
     st.subheader("Master list completion")
-    mc=st.columns(3)
-    mc[0].metric("Master assignments",len(m))
-    mc[1].metric("Delivered",int(m["Delivery Status"].eq("Delivered").sum()))
-    mc[2].metric("Not found",int(m["Delivery Status"].ne("Delivered").sum()))
-    st.dataframe(m[["Employee","Title","Customer","Task Address","Delivery Status"]],use_container_width=True,hide_index=True)
+    master_total = len(m)
+    master_delivered = int(m["Delivery Status"].eq("Delivered").sum())
+    master_missing = int(m["Delivery Status"].ne("Delivered").sum())
+    delivered_pct = (master_delivered / master_total * 100) if master_total else 0
+    missing_pct = (master_missing / master_total * 100) if master_total else 0
+
+    mc=st.columns(4)
+    mc[0].metric("Total master assignments", master_total)
+    mc[1].metric("Delivered", f"{master_delivered:,}", f"{delivered_pct:.1f}% of master list")
+    mc[2].metric("Not found", f"{master_missing:,}", f"{missing_pct:.1f}% of master list")
+    mc[3].metric("Overall completion", f"{delivered_pct:.1f}%")
+    st.progress(delivered_pct / 100, text=f"{master_delivered} of {master_total} master assignments delivered ({delivered_pct:.1f}%)")
+
+    # Sort pending / missing master assignments first so they are immediately visible.
+    master_display = m[["Employee","Title","Customer","Task Address","Delivery Status"]].copy()
+    master_display["_sort"] = master_display["Delivery Status"].map(
+        {"Not found in daily report": 0, "Delivered": 1}
+    ).fillna(2)
+    master_display = master_display.sort_values(["_sort","Employee","Title"]).drop(columns="_sort")
+    st.dataframe(master_display,use_container_width=True,hide_index=True)
     st.subheader("Double punch review")
     flagged=view[view["Punch Check"].ne("Normal")]
     if flagged.empty: st.success("No possible duplicate punches detected in this period.")
-    else: st.dataframe(flagged[["Employee","Title","Customer","Started","Completed","Duration","Punch Note"]],use_container_width=True,hide_index=True)
+    else: st.dataframe(flagged[["Employee","Title","Customer","Started","Completed","Duration","Duration Flag","Punch Note"]],use_container_width=True,hide_index=True)
 with t2:
     # Include master-list employees even when they have zero daily punches.
     daily_to_master = {norm(k): norm(v) for k, v in mapping.items()}
@@ -242,9 +300,20 @@ with t2:
         if e.empty:
             st.info("No daily delivery records found for this employee in the selected reporting period.")
         else:
-            cols=["Delivery Date","Title","Customer","Status","Start Time","End Time","Duration","Accuracy Display","Punch Check","Master Match","Task Address"]
+            cols=["Delivery Date","Title","Customer","Status","Start Time","End Time","Duration","Duration Flag","Accuracy Display","Punch Check","Master Match","Task Address"]
             cols=[c for c in cols if c in e.columns]
-            st.dataframe(e[cols],use_container_width=True,hide_index=True)
+            display_df = e[cols]
+            if "Duration Flag" in display_df.columns:
+                def duration_cell_style(value):
+                    if value == "🟡 Short (<20 sec)":
+                        return "background-color: #FFF2CC; color: #7F6000; font-weight: bold"
+                    if value == "🔴 Long (>7 min)":
+                        return "background-color: #F4CCCC; color: #990000; font-weight: bold"
+                    if value == "🟢 Normal":
+                        return "background-color: #D9EAD3; color: #274E13"
+                    return ""
+                display_df = display_df.style.map(duration_cell_style, subset=["Duration Flag"])
+            st.dataframe(display_df,use_container_width=True,hide_index=True)
 
         st.subheader("Master-list tasks not found in daily report")
         st.caption("These are assigned master-list entries for this employee that have no matching daily delivery record.")
@@ -267,20 +336,11 @@ with t2:
             st.download_button("Download employee missing-task list CSV",missing.to_csv(index=False).encode("utf-8-sig"),
                 file_name=f"{norm(who).replace(' ','_')}_missing_tasks.csv",mime="text/csv")
         try:
-            pdf_file = employee_pdf(who, e, assigned, missing)
-
-            st.download_button(
-                "Download employee report PDF",
-                pdf_file,
-                file_name="employee_report.pdf",
-                mime="application/pdf"
-            )
-
+            pdf_bytes = employee_pdf(who,e,assigned,missing)
+            st.download_button("Download employee report PDF",pdf_bytes,
+                file_name=f"{norm(who).replace(' ','_')}_delivery_report.pdf",mime="application/pdf")
         except ModuleNotFoundError:
-            st.error(
-                "ReportLab is missing. "
-                "Please check requirements.txt and redeploy."
-            )
+            st.error("PDF export requires ReportLab. Add `reportlab>=4.2` to requirements.txt and redeploy the app.")
 st.divider()
 st.download_button("⬇️ Download full Excel report",export_xlsx(view,m),file_name="Delivery_Monitoring_Report.xlsx",
     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
