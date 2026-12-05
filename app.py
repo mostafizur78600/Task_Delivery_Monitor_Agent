@@ -266,8 +266,21 @@ with t2:
         if not assigned.empty:
             st.download_button("Download employee missing-task list CSV",missing.to_csv(index=False).encode("utf-8-sig"),
                 file_name=f"{norm(who).replace(' ','_')}_missing_tasks.csv",mime="text/csv")
-        st.download_button("Download employee report PDF",employee_pdf(who,e,assigned,missing),
-            file_name=f"{norm(who).replace(' ','_')}_delivery_report.pdf",mime="application/pdf")
+        try:
+            pdf_file = employee_pdf(who, e, assigned, missing)
+
+            st.download_button(
+                "Download employee report PDF",
+                pdf_file,
+                file_name="employee_report.pdf",
+                mime="application/pdf"
+            )
+
+        except ModuleNotFoundError:
+            st.error(
+                "ReportLab is missing. "
+                "Please check requirements.txt and redeploy."
+            )
 st.divider()
 st.download_button("⬇️ Download full Excel report",export_xlsx(view,m),file_name="Delivery_Monitoring_Report.xlsx",
     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
